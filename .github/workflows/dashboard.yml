@@ -2,7 +2,7 @@ name: dashboard
 
 on:
   schedule:
-    - cron: "*/10 * * * *"   # кожні 10 хв (GitHub може запізнюватися на кілька хвилин)
+    - cron: "*/5 * * * *"    # кожні 5 хв (GitHub може запізнюватися на кілька хвилин)
   workflow_dispatch:
   push:
     branches: [main]
