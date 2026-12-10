@@ -33,6 +33,7 @@ jobs:
           ALERTS_TOKEN: ${{ secrets.ALERTS_TOKEN }}
           QUEUES: ${{ vars.QUEUES || '3' }}
           SYMBOLS: ${{ vars.SYMBOLS || 'TIAUSDT,ARBUSDT,TRUMPUSDT' }}
+          PAGES_DOMAIN: ${{ vars.PAGES_DOMAIN }}
 
       - uses: peaceiris/actions-gh-pages@v4
         with:
