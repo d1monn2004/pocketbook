@@ -129,30 +129,99 @@ def _page_dates(soup: BeautifulSoup):
     return found
 
 
+VB_URL = "https://vb.ua/svitlo/chernivetska-oblast/chernivtsi/"
+_IV = re.compile(r"(\d{1,2}:\d{2})\s*[–—-]\s*(\d{1,2}:\d{2})(\s*·?\s*можлив\w*)?", re.I)
+
+
+def _slot(hhmm):
+    h, m = map(int, hhmm.split(":"))
+    return min(48, h * 2 + (1 if m >= 30 else 0))
+
+
+def parse_vb_text(text, queues):
+    """Текст сторінки vb.ua → {черга: [список днів по 48 слотів]}.
+
+    Формат: «Черга 3 … 06:00–08:00 08:00–08:30 · можливе 12:30–14:30 …»
+    Інтервал з «· можливе» після нього — можливе відключення, без — заплановане.
+    Якщо «Черга N» з інтервалами трапляється двічі — це сьогодні і завтра.
+    """
+    marks = list(re.finditer(r"Черга\s+(\d+(?:\.\d+)?)\b", text))
+    out = {q: [] for q in queues}
+    for i, m in enumerate(marks):
+        q = m.group(1)
+        if q not in out:
+            continue
+        seg = text[m.end(): marks[i + 1].start() if i + 1 < len(marks) else len(text)]
+        ivs = list(_IV.finditer(seg))
+        if not ivs and not re.search(r"без відключень|відключень немає|не заплановано", seg, re.I):
+            continue
+        slots = [ON] * 48
+        for iv in ivs:
+            a, b = _slot(iv.group(1)), _slot(iv.group(2))
+            st = MAYBE if iv.group(3) else OFF
+            for k in range(a, b):
+                if st == OFF or slots[k] != OFF:
+                    slots[k] = st
+        out[q].append(slots)
+    return out
+
+
+def _from_vb(queues, today):
+    r = requests.get(VB_URL, headers=HEADERS, timeout=25)
+    r.raise_for_status()
+    r.encoding = "utf-8"
+    soup = BeautifulSoup(r.text, "html.parser")
+    for t in soup(["script", "style", "noscript"]):
+        t.decompose()
+    text = soup.get_text(" ", strip=True)
+    per_queue = parse_vb_text(text, queues)
+    return r.text, per_queue
+
+
+def _build(per_queue, dates, today):
+    n_days = max((len(v) for v in per_queue.values()), default=0)
+    days = []
+    for i in range(min(n_days, 2)):
+        day = dates[i] if i < len(dates) else today + dt.timedelta(days=i)
+        days.append({"date": day,
+                     "queues": {q: (rows[i] if i < len(rows) else None) for q, rows in per_queue.items()}})
+    return days
+
+
 def get_outages(queues, today: dt.date):
-    res = {"ok": False, "days": [], "error": None, "raw_html": None}
+    res = {"ok": False, "days": [], "error": None, "raw_html": None, "source": None}
+    errors = []
+
+    # 1) сайт Чернівціобленерго
     try:
         r = requests.get(URL, headers=HEADERS, timeout=25)
         r.raise_for_status()
         r.encoding = r.apparent_encoding or "utf-8"
         res["raw_html"] = r.text
-    except Exception as e:  # сайт недоступний / геоблок
-        res["error"] = f"сайт обленерго недоступний ({type(e).__name__})"
-        return res
+        soup = BeautifulSoup(r.text, "html.parser")
+        per_queue = {q: _find_rows(soup, q) for q in queues}
+        if any(per_queue.values()):
+            dates = [d for d in _page_dates(soup) if d >= today]
+            res.update(ok=True, days=_build(per_queue, dates, today), source="oblenergo.cv.ua")
+            return res
+        errors.append("обленерго: не розпізнано")
+    except requests.HTTPError as e:
+        errors.append(f"обленерго: HTTP {e.response.status_code if e.response is not None else '?'}")
+    except Exception as e:
+        errors.append(f"обленерго: {type(e).__name__}")
 
-    soup = BeautifulSoup(res["raw_html"], "html.parser")
-    per_queue = {q: _find_rows(soup, q) for q in queues}
-    n_days = max((len(v) for v in per_queue.values()), default=0)
-    if n_days == 0:
-        res["error"] = "не вдалося розпізнати графік (див. debug/shutdowns.html)"
-        return res
+    # 2) запасне джерело vb.ua (дублює графік Чернівціобленерго)
+    try:
+        raw, per_queue = _from_vb(queues, today)
+        res["raw_html"] = raw
+        if any(per_queue.values()):
+            res.update(ok=True, days=_build(per_queue, [], today), source="vb.ua")
+            return res
+        errors.append("vb.ua: не розпізнано")
+    except requests.HTTPError as e:
+        errors.append(f"vb.ua: HTTP {e.response.status_code if e.response is not None else '?'}")
+    except Exception as e:
+        errors.append(f"vb.ua: {type(e).__name__}")
 
-    dates = [d for d in _page_dates(soup) if d >= today][:n_days]
-    for i in range(min(n_days, 2)):
-        day = dates[i] if i < len(dates) else today + dt.timedelta(days=i)
-        res["days"].append({
-            "date": day,
-            "queues": {q: (rows[i] if i < len(rows) else None) for q, rows in per_queue.items()},
-        })
-    res["ok"] = True
+    res["error"] = "; ".join(errors)
     return res
