@@ -7,6 +7,7 @@
   MOCK=1        тестові дані без інтернету
 """
 import os
+import json
 import re
 import html
 import datetime as dt
@@ -66,7 +67,8 @@ def get_weather():
 
 # ---------------- тривоги ----------------
 def get_alert():
-    res = {"active": None, "partial": False, "since": None}
+    """Стан тривоги зараз. Час початку/відбою визначаємо самі (див. track_alert)."""
+    res = {"active": None, "partial": False, "started": None}
     token = os.getenv("ALERTS_TOKEN")
     if token:
         try:
@@ -75,22 +77,73 @@ def get_alert():
             r.raise_for_status()
             s = str(r.json()).strip('"')
             res["active"], res["partial"] = s in ("A", "P"), s == "P"
+            if res["active"]:  # точний час початку
+                r = requests.get("https://api.alerts.in.ua/v1/alerts/active.json",
+                                 params={"token": token}, headers=UA, timeout=15)
+                r.raise_for_status()
+                for a in r.json().get("alerts", []):
+                    if str(a.get("location_oblast_uid")) == str(OBLAST_UID) and a.get("alert_type") == "air_raid":
+                        t = dt.datetime.fromisoformat(a["started_at"].replace("Z", "+00:00")).astimezone(TZ)
+                        if res["started"] is None or t < res["started"]:
+                            res["started"] = t
         except Exception as e:
             log("alerts.in.ua:", e)
-    try:
-        r = requests.get("https://ubilling.net.ua/aerialalerts/", headers=UA, timeout=15)
-        r.raise_for_status()
-        st = r.json().get("states", {}).get(OBLAST_NAME)
-        if st is not None:
-            now_active = bool(st.get("alertnow"))
-            if res["active"] is None:
-                res["active"] = now_active
-            if now_active == res["active"]:
-                m = re.search(r"(\d{1,2}:\d{2})", str(st.get("changed", "")))
-                res["since"] = m.group(1) if m else None
-    except Exception as e:
-        log("ubilling:", e)
+    if res["active"] is None:
+        try:
+            r = requests.get("https://ubilling.net.ua/aerialalerts/", headers=UA, timeout=15)
+            r.raise_for_status()
+            st = r.json().get("states", {}).get(OBLAST_NAME)
+            if st is not None:
+                res["active"] = bool(st.get("alertnow"))
+        except Exception as e:
+            log("ubilling:", e)
     return res
+
+
+def state_url():
+    dom = os.getenv("PAGES_DOMAIN")
+    if dom:
+        return f"http://{dom}/state.json"
+    repo = os.getenv("GITHUB_REPOSITORY", "")
+    if "/" in repo:
+        owner, name = repo.split("/", 1)
+        return f"https://{owner.lower()}.github.io/{name}/state.json"
+    return None
+
+
+def load_state():
+    url = state_url()
+    if not url:
+        return {}
+    try:
+        r = requests.get(url, headers=UA, timeout=10, params={"t": int(dt.datetime.now().timestamp())})
+        return r.json() if r.ok else {}
+    except Exception as e:
+        log("state:", e)
+        return {}
+
+
+def track_alert(alert, prev, now):
+    """Запам'ятовує момент зміни стану: початок тривоги або відбій (точність ~10 хв)."""
+    if alert["active"] is None:
+        return prev.get("alert", {})
+    p = prev.get("alert") or {}
+    if alert.get("started"):
+        since = alert["started"].isoformat()
+    elif p.get("active") == alert["active"]:
+        since = p.get("since")          # стан не змінився — тримаємо попередній час
+    elif "active" in p:
+        since = now.isoformat()         # стан змінився з минулого запуску
+    else:
+        since = None                    # перший запуск — час невідомий
+    return {"active": alert["active"], "since": since}
+
+
+def fmt_since(iso, now):
+    if not iso:
+        return None
+    t = dt.datetime.fromisoformat(iso).astimezone(TZ)
+    return f"{t:%H:%M}" if t.date() == now.date() else f"{t:%d.%m %H:%M}"
 
 
 # ---------------- крипта ----------------
@@ -234,11 +287,13 @@ def render(now, weather, alert, outages, crypto=None):
     if alert["active"] is None:
         parts.append('<div class="alert">Тривоги: немає даних</div>')
     elif alert["active"]:
-        since = f" з {alert['since']}" if alert.get("since") else ""
+        ts = fmt_since(alert.get("since"), now)
+        since = f" з {ts}" if ts else ""
         kind = " (частина області)" if alert.get("partial") else ""
         parts.append(f'<div class="alert on">ПОВІТРЯНА ТРИВОГА{since}{kind}</div>')
     else:
-        since = f" (відбій о {alert['since']})" if alert.get("since") else ""
+        ts = fmt_since(alert.get("since"), now)
+        since = f" (відбій {ts})" if ts else ""
         parts.append(f'<div class="alert">Тривоги немає{since}</div>')
 
     # погода
@@ -283,6 +338,7 @@ def render(now, weather, alert, outages, crypto=None):
                 tm = outages["days"][1]["queues"].get(q)
                 if tm:
                     parts.append(f'<div class="iv">Завтра: {fmt_intervals(tm)}</div>')
+        parts.append(f'<div class="upd" style="text-align:left">джерело: {e(outages.get("source") or "")}</div>')
     else:
         parts.append('<h2>Світло</h2>')
         parts.append(f'<div class="err">Графік: {e(outages.get("error") or "немає даних")}</div>')
@@ -325,7 +381,7 @@ def mock(now):
                   "weather_code": [71, 3, 0], "temperature_2m_min": [-5, -7, -9],
                   "temperature_2m_max": [-1, 0, -2], "precipitation_probability_max": [80, 20, 0]},
     }
-    alert = {"active": True, "partial": False, "since": "22:14"}
+    alert = {"active": True, "partial": False, "since": now.replace(hour=22, minute=14).isoformat()}
     s1 = [ON] * 48
     for a, b in ((12, 17), (32, 38)):
         s1[a:b] = [OFF] * (b - a)
@@ -357,8 +413,14 @@ def main():
             log("weather:", ex)
             weather = None
         alert = get_alert()
+        st = track_alert(alert, load_state(), now)
+        alert["since"] = st.get("since")
+        with open(os.path.join(OUT, "state.json"), "w", encoding="utf-8") as f:
+            json.dump({"alert": st, "updated": now.isoformat()}, f, ensure_ascii=False)
         crypto = get_crypto()
         outages = get_outages(QUEUES, now.date())
+        if outages.get("source"):
+            log("outages source:", outages["source"])
         if outages.get("raw_html"):
             with open(os.path.join(OUT, "debug", "shutdowns.html"), "w", encoding="utf-8") as f:
                 f.write(outages["raw_html"])
