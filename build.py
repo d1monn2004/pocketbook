@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 import requests
 
 from outages import get_outages, ON, OFF, MAYBE
+from icons import icon, kind_for
 
 TZ = ZoneInfo("Europe/Kyiv")
 LAT, LON = 48.2915, 25.9403          # Чернівці
@@ -56,8 +57,8 @@ def log(*a):
 def get_weather():
     r = requests.get("https://api.open-meteo.com/v1/forecast", timeout=20, params={
         "latitude": LAT, "longitude": LON, "timezone": "Europe/Kyiv",
-        "current": "temperature_2m,apparent_temperature,weather_code,wind_speed_10m,relative_humidity_2m",
-        "hourly": "temperature_2m,precipitation_probability,weather_code",
+        "current": "temperature_2m,apparent_temperature,weather_code,wind_speed_10m,relative_humidity_2m,is_day",
+        "hourly": "temperature_2m,precipitation_probability,weather_code,is_day",
         "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
         "wind_speed_unit": "ms", "forecast_days": 3,
     })
@@ -183,6 +184,31 @@ def fmt_price(v):
     return f"{v:.4f}"
 
 
+# ---------------- долар ----------------
+def get_usd():
+    """Комерційний (готівковий) курс USD у банках: купівля / продаж."""
+    out = []
+    try:
+        r = requests.get("https://api.privatbank.ua/p24api/pubinfo",
+                         params={"json": "", "exchange": "", "coursid": "5"}, headers=UA, timeout=15)
+        r.raise_for_status()
+        for x in r.json():
+            if x.get("ccy") == "USD":
+                out.append({"bank": "Приват", "buy": float(x["buy"]), "sell": float(x["sale"])})
+    except Exception as ex:
+        log("privat:", ex)
+    try:
+        r = requests.get("https://api.monobank.ua/bank/currency", headers=UA, timeout=15)
+        r.raise_for_status()
+        for x in r.json():
+            if x.get("currencyCodeA") == 840 and x.get("currencyCodeB") == 980 and x.get("rateBuy"):
+                out.append({"bank": "Моно", "buy": float(x["rateBuy"]), "sell": float(x["rateSell"])})
+                break
+    except Exception as ex:
+        log("mono:", ex)  # Monobank обмежує частоту запитів — тоді беремо збережене значення
+    return out
+
+
 # ---------------- графік: допоміжне ----------------
 def slot_time(i):
     return f"{i // 2:02d}:{30 if i % 2 else 0:02d}" if i < 48 else "24:00"
@@ -236,52 +262,59 @@ def fmt_intervals(slots):
 
 # ---------------- рендер ----------------
 CSS = """
-body{margin:0;padding:10px 12px;font-family:sans-serif;color:#000;background:#fff;width:576px}
+body{margin:0;padding:4px 10px 0 10px;font-family:sans-serif;color:#000;background:#fff;width:580px;overflow:hidden}
 table{border-collapse:collapse}
-.clock{font-size:104px;font-weight:bold;line-height:96px}
-.date{font-size:26px}
-.upd{font-size:15px;color:#444;text-align:right}
-.alert{margin:8px 0;padding:6px 10px;font-size:26px;border:3px solid #000}
-.alert.on{background:#000;color:#fff;font-size:36px;font-weight:bold}
-.temp{font-size:60px;font-weight:bold;line-height:60px}
-.wdesc{font-size:22px}
-.small{font-size:17px}
-.hrs td{font-size:18px;text-align:center;padding:2px 6px;border-left:1px solid #999}
-.days td{font-size:19px;padding:2px 8px;border-left:1px solid #999}
-h2{font-size:22px;margin:10px 0 2px 0;border-top:2px solid #000;padding-top:6px}
-.st{font-size:22px}
-.tl{width:576px;margin-top:4px;table-layout:fixed}
-.tl td{height:22px;border:1px solid #000;padding:0}
+td{padding:0}
+.clock{font-size:84px;font-weight:bold;line-height:80px}
+.date{font-size:22px}
+.upd{font-size:13px;color:#444}
+.alert{margin:4px 0 6px 0;padding:3px 8px;font-size:22px;border:3px solid #000}
+.alert.on{background:#000;color:#fff;font-weight:bold;font-size:26px}
+.temp{font-size:56px;font-weight:bold;line-height:58px;padding:0 10px 0 4px}
+.wdesc{font-size:21px}
+.small{font-size:16px}
+.hrs td{font-size:16px;text-align:center;padding:0 4px;border-left:1px solid #999;line-height:17px}
+.hrs td.d{text-align:left;padding:0 6px}
+h2{font-size:19px;margin:5px 0 1px 0;border-top:2px solid #000;padding-top:3px}
+h2 span{font-weight:normal;font-size:13px;color:#444}
+.st{font-size:20px}
+.tl{width:580px;margin-top:2px;table-layout:fixed}
+.tl td{height:18px;border:1px solid #000;padding:0}
 .tl td.o{background:#000}
 .tl td.m{background:#aaa}
-.tl td.now{border-top:5px solid #000;border-bottom:5px solid #000}
-.tl td.hl{height:auto;border:0;font-size:14px;text-align:left}
-.iv{font-size:17px}
-.cr{width:576px;margin-top:2px}
-.cr td{font-size:22px;padding:3px 4px;border-bottom:1px solid #999}
+.tl td.now{border-top:4px solid #000;border-bottom:4px solid #000}
+.tl td.hl{height:auto;border:0;font-size:12px;text-align:left}
+.iv{font-size:15px;line-height:17px}
+.cr{width:580px}
+.cr td{font-size:19px;padding:1px 3px;border-bottom:1px solid #aaa}
 .cr td.sym{font-weight:bold}
 .cr td.num{text-align:right}
-.cr td.hl2{font-size:15px;text-align:right;color:#333}
-.err{font-size:17px;border:1px dashed #000;padding:4px}
+.cr td.hl2{font-size:13px;text-align:right;color:#333}
+.err{font-size:15px;border:1px dashed #000;padding:2px 4px}
+img{vertical-align:middle;border:0}
 """
 
 JS = """
 function p(n){return n<10?'0'+n:''+n}
 function tick(){try{var d=new Date();document.getElementById('clk').innerHTML=p(d.getHours())+':'+p(d.getMinutes());}catch(e){}}
 tick();setInterval(tick,20000);
-setTimeout(function(){location.replace(location.pathname+'?t='+new Date().getTime());},300000);
+setTimeout(function(){location.replace(location.pathname+'?t='+new Date().getTime());},150000);
 """
 
 
-def render(now, weather, alert, outages, crypto=None):
+def img(code, size, is_day=True):
+    return f'<img src="{icon(kind_for(code, bool(is_day)), size)}" width="{size}" height="{size}" alt="">'
+
+
+def render(now, weather, alert, outages, crypto=None, usd=None):
     e = html.escape
     parts = []
 
-    # годинник
+    # годинник + дата
     date_txt = f"{DAYS_FULL[now.weekday()]}, {now.day} {MONTHS[now.month - 1]}"
     parts.append(f'<table width="100%"><tr><td class="clock" id="clk">{now:%H:%M}</td>'
-                 f'<td valign="bottom" align="right"><div class="date">{date_txt}</div>'
-                 f'<div class="upd">дані: {now:%H:%M}</div></td></tr></table>')
+                 f'<td valign="bottom" align="right" style="padding-bottom:6px"><div class="date">{date_txt}</div>'
+                 f'<div class="upd">оновлено {now:%H:%M}</div></td></tr></table>')
 
     # тривога
     if alert["active"] is None:
@@ -289,7 +322,7 @@ def render(now, weather, alert, outages, crypto=None):
     elif alert["active"]:
         ts = fmt_since(alert.get("since"), now)
         since = f" з {ts}" if ts else ""
-        kind = " (частина області)" if alert.get("partial") else ""
+        kind = " (частина обл.)" if alert.get("partial") else ""
         parts.append(f'<div class="alert on">ПОВІТРЯНА ТРИВОГА{since}{kind}</div>')
     else:
         ts = fmt_since(alert.get("since"), now)
@@ -300,69 +333,74 @@ def render(now, weather, alert, outages, crypto=None):
     if weather:
         c, h, d = weather["current"], weather["hourly"], weather["daily"]
         desc = WMO.get(c["weather_code"], "")
-        cur = (f'<td><div class="temp">{t(c["temperature_2m"])}°</div></td>'
-               f'<td style="padding-left:12px"><div class="wdesc">{e(desc)}</div>'
-               f'<div class="small">відчув. {t(c["apparent_temperature"])}° · вітер {c["wind_speed_10m"]:.0f} м/с'
-               f' · вол. {c["relative_humidity_2m"]}%</div></td>')
-        # наступні години (кожні 3 год)
-        times = [dt.datetime.fromisoformat(t).replace(tzinfo=TZ) for t in h["time"]]
-        start = next((i for i, t in enumerate(times) if t > now), 0)
-        idx = [start + k * 3 for k in range(5) if start + k * 3 < len(times)]
-        hrs = "".join(f'<td>{times[i]:%H}:00<br><b>{t(h["temperature_2m"][i])}°</b><br>'
-                      f'{h["precipitation_probability"][i] or 0}%</td>' for i in idx)
-        days = ""
-        for k in range(min(3, len(d["time"]))):
+        parts.append(
+            f'<table><tr><td>{img(c["weather_code"], 60, c.get("is_day", 1))}</td>'
+            f'<td class="temp">{t(c["temperature_2m"])}°</td>'
+            f'<td><div class="wdesc">{e(desc)}</div>'
+            f'<div class="small">відчув. {t(c["apparent_temperature"])}° · вітер {c["wind_speed_10m"]:.0f} м/с'
+            f' · вол. {c["relative_humidity_2m"]}%</div></td></tr></table>')
+        times = [dt.datetime.fromisoformat(x).replace(tzinfo=TZ) for x in h["time"]]
+        start = next((i for i, x in enumerate(times) if x > now), 0)
+        idx = [start + k * 3 for k in range(4) if start + k * 3 < len(times)]
+        cells = "".join(
+            f'<td>{times[i]:%H}:00<br>{img(h["weather_code"][i], 28, (h.get("is_day") or [1] * len(times))[i])}'
+            f'<br><b>{t(h["temperature_2m"][i])}°</b> {h["precipitation_probability"][i] or 0}%</td>' for i in idx)
+        for k in range(1, min(3, len(d["time"]))):
             day = dt.date.fromisoformat(d["time"][k])
-            name = "Сьогодні" if k == 0 else ("Завтра" if k == 1 else DAYS[day.weekday()])
-            days += (f'<td><b>{name}</b> {t(d["temperature_2m_min"][k])}…{t(d["temperature_2m_max"][k])}°'
-                     f'<br>{e(WMO.get(d["weather_code"][k], ""))}, {d["precipitation_probability_max"][k] or 0}%</td>')
-        parts.append(f'<table><tr>{cur}</tr></table>'
-                     f'<table class="hrs" style="margin-top:4px"><tr>{hrs}</tr></table>'
-                     f'<table class="days" style="margin-top:4px"><tr>{days}</tr></table>')
+            name = "Завтра" if k == 1 else DAYS[day.weekday()]
+            cells += (f'<td class="d"><b>{name}</b><br>{img(d["weather_code"][k], 28)} '
+                      f'{t(d["temperature_2m_min"][k])}…{t(d["temperature_2m_max"][k])}°'
+                      f'<br>опади {d["precipitation_probability_max"][k] or 0}%</td>')
+        parts.append(f'<table class="hrs" style="margin-top:3px"><tr>{cells}</tr></table>')
     else:
         parts.append('<div class="err">Погода: немає даних</div>')
 
     # світло
+    src = f' <span>· {e(outages["source"])}</span>' if outages.get("source") else ""
     if outages["ok"]:
         now_idx = now.hour * 2 + (1 if now.minute >= 30 else 0)
-        for qi, q in enumerate(QUEUES):
+        for q in QUEUES:
             today = outages["days"][0]["queues"].get(q) if outages["days"] else None
-            parts.append(f'<h2>Світло · група {e(q)}</h2>')
+            parts.append(f'<h2>Світло · група {e(q)}{src}</h2>')
             if not today:
-                parts.append('<div class="err">Група не знайдена на сторінці обленерго</div>')
+                parts.append('<div class="err">Групу не знайдено в графіку</div>')
                 continue
             parts.append(f'<div class="st">{status_line(today, now)}</div>')
             parts.append(timeline(today, now_idx))
-            parts.append(f'<div class="iv">Сьогодні: {fmt_intervals(today)}</div>')
-            if len(outages["days"]) > 1:
-                tm = outages["days"][1]["queues"].get(q)
-                if tm:
-                    parts.append(f'<div class="iv">Завтра: {fmt_intervals(tm)}</div>')
-        parts.append(f'<div class="upd" style="text-align:left">джерело: {e(outages.get("source") or "")}</div>')
+            lines = f'Сьогодні: {fmt_intervals(today)}'
+            if len(outages["days"]) > 1 and outages["days"][1]["queues"].get(q):
+                lines += f'<br>Завтра: {fmt_intervals(outages["days"][1]["queues"][q])}'
+            parts.append(f'<div class="iv">{lines}</div>')
     else:
         parts.append('<h2>Світло</h2>')
         parts.append(f'<div class="err">Графік: {e(outages.get("error") or "немає даних")}</div>')
 
-    # крипта
-    parts.append('<h2>Крипта · USDT</h2>')
+    # курси
+    parts.append('<h2>Курси</h2>')
+    rows = ""
+    if usd:
+        for u in usd:
+            stale = " *" if u.get("stale") else ""
+            rows += (f'<tr><td class="sym">USD</td><td class="num">{u["buy"]:.2f} / {u["sell"]:.2f}</td>'
+                     f'<td class="num" colspan="2">{e(u["bank"])}, готівка{stale}</td></tr>')
+    else:
+        rows += '<tr><td class="sym">USD</td><td colspan="3">немає даних</td></tr>'
     if crypto:
-        rows = ""
         for c in crypto:
             ch = c["change"]
-            arrow = ""  # без ▲▼: старий браузер рідера може не мати цих гліфів
-            chs = f'<b>{arrow}{ch:+.2f}%</b>' if abs(ch) >= 5 else f'{arrow}{ch:+.2f}%'
+            chs = f'<b>{ch:+.2f}%</b>' if abs(ch) >= 5 else f'{ch:+.2f}%'
             rows += (f'<tr><td class="sym">{e(c["symbol"].replace("USDT", ""))}</td>'
                      f'<td class="num">{fmt_price(c["price"])}</td>'
                      f'<td class="num">{chs}</td>'
                      f'<td class="hl2">{fmt_price(c["low"])}–{fmt_price(c["high"])}</td></tr>')
-        parts.append(f'<table class="cr">{rows}</table>')
     else:
-        parts.append('<div class="err">Крипта: немає даних</div>')
+        rows += '<tr><td class="sym">Крипта</td><td colspan="3">немає даних</td></tr>'
+    parts.append(f'<table class="cr">{rows}</table>')
 
     body = "\n".join(parts)
     return (f'<!DOCTYPE html><html><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=600">'
-            f'<meta http-equiv="refresh" content="330">'
+            f'<meta http-equiv="refresh" content="170">'
             f'<title>Дашборд</title><style>{CSS}</style></head>'
             f'<body>{body}<script>{JS}</script></body></html>')
 
@@ -398,14 +436,15 @@ def mock(now):
         {"symbol": "ARBUSDT", "price": 0.3127, "change": 1.18, "low": 0.3051, "high": 0.3190},
         {"symbol": "TRUMPUSDT", "price": 6.842, "change": 7.65, "low": 6.311, "high": 6.990},
     ]
-    return weather, alert, outages, crypto
+    usd = [{"bank": "Приват", "buy": 41.30, "sell": 41.85}, {"bank": "Моно", "buy": 41.35, "sell": 41.90}]
+    return weather, alert, outages, crypto, usd
 
 
 def main():
     now = dt.datetime.now(TZ)
     os.makedirs(os.path.join(OUT, "debug"), exist_ok=True)
     if MOCK:
-        weather, alert, outages, crypto = mock(now)
+        weather, alert, outages, crypto, usd = mock(now)
     else:
         try:
             weather = get_weather()
@@ -413,10 +452,19 @@ def main():
             log("weather:", ex)
             weather = None
         alert = get_alert()
-        st = track_alert(alert, load_state(), now)
+        prev = load_state()
+        st = track_alert(alert, prev, now)
         alert["since"] = st.get("since")
+        usd = get_usd()
+        got = {u["bank"] for u in usd}
+        for u in prev.get("usd") or []:   # банк не відповів — показуємо останнє відоме значення
+            if u.get("bank") not in got:
+                usd.append(dict(u, stale=True))
+        order = {"Приват": 0, "Моно": 1}
+        usd.sort(key=lambda u: order.get(u["bank"], 9))
         with open(os.path.join(OUT, "state.json"), "w", encoding="utf-8") as f:
-            json.dump({"alert": st, "updated": now.isoformat()}, f, ensure_ascii=False)
+            json.dump({"alert": st, "usd": [{k: v for k, v in u.items() if k != "stale"} for u in usd],
+                       "updated": now.isoformat()}, f, ensure_ascii=False)
         crypto = get_crypto()
         outages = get_outages(QUEUES, now.date())
         if outages.get("source"):
@@ -426,7 +474,7 @@ def main():
                 f.write(outages["raw_html"])
         log("outages:", "ok" if outages["ok"] else outages["error"])
     with open(os.path.join(OUT, "index.html"), "w", encoding="utf-8") as f:
-        f.write(render(now, weather, alert, outages, crypto))
+        f.write(render(now, weather, alert, outages, crypto, usd))
     with open(os.path.join(OUT, ".nojekyll"), "w") as f:
         f.write("")
     log("done", now.isoformat())
