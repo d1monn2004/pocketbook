@@ -185,27 +185,18 @@ def fmt_price(v):
 
 
 # ---------------- долар ----------------
-def get_usd():
-    """Комерційний (готівковий) курс USD у банках: купівля / продаж."""
-    out = []
+def get_fx():
+    """Готівковий курс ПриватБанку: {"USD": {"buy", "sell"}, "EUR": {...}}."""
+    out = {}
     try:
         r = requests.get("https://api.privatbank.ua/p24api/pubinfo",
                          params={"json": "", "exchange": "", "coursid": "5"}, headers=UA, timeout=15)
         r.raise_for_status()
         for x in r.json():
-            if x.get("ccy") == "USD":
-                out.append({"bank": "Приват", "buy": float(x["buy"]), "sell": float(x["sale"])})
+            if x.get("ccy") in ("USD", "EUR") and x.get("base_ccy", "UAH") == "UAH":
+                out[x["ccy"]] = {"buy": float(x["buy"]), "sell": float(x["sale"])}
     except Exception as ex:
         log("privat:", ex)
-    try:
-        r = requests.get("https://api.monobank.ua/bank/currency", headers=UA, timeout=15)
-        r.raise_for_status()
-        for x in r.json():
-            if x.get("currencyCodeA") == 840 and x.get("currencyCodeB") == 980 and x.get("rateBuy"):
-                out.append({"bank": "Моно", "buy": float(x["rateBuy"]), "sell": float(x["rateSell"])})
-                break
-    except Exception as ex:
-        log("mono:", ex)  # Monobank обмежує частоту запитів — тоді беремо збережене значення
     return out
 
 
@@ -306,7 +297,7 @@ def img(code, size, is_day=True):
     return f'<img src="{icon(kind_for(code, bool(is_day)), size)}" width="{size}" height="{size}" alt="">'
 
 
-def render(now, weather, alert, outages, crypto=None, usd=None):
+def render(now, weather, alert, outages, crypto=None, fx=None):
     e = html.escape
     parts = []
 
@@ -378,13 +369,21 @@ def render(now, weather, alert, outages, crypto=None, usd=None):
     # курси
     parts.append('<h2>Курси</h2>')
     rows = ""
-    if usd:
-        for u in usd:
+    fx = fx or {}
+    for ccy in ("USD", "EUR"):
+        u = fx.get(ccy)
+        if u:
             stale = " *" if u.get("stale") else ""
-            rows += (f'<tr><td class="sym">USD</td><td class="num">{u["buy"]:.2f} / {u["sell"]:.2f}</td>'
-                     f'<td class="num" colspan="2">{e(u["bank"])}, готівка{stale}</td></tr>')
-    else:
-        rows += '<tr><td class="sym">USD</td><td colspan="3">немає даних</td></tr>'
+            rows += (f'<tr><td class="sym">{ccy}</td><td class="num">{u["buy"]:.2f} / {u["sell"]:.2f}</td>'
+                     f'<td class="num" colspan="2">Приват, готівка{stale}</td></tr>')
+        else:
+            rows += f'<tr><td class="sym">{ccy}</td><td colspan="3">немає даних</td></tr>'
+    eu, us = fx.get("EUR"), fx.get("USD")
+    if eu and us:
+        # крос через гривню: продаєте EUR за USD / купуєте EUR за USD
+        rows += (f'<tr><td class="sym">EUR/USD</td>'
+                 f'<td class="num">{eu["buy"] / us["sell"]:.3f} / {eu["sell"] / us["buy"]:.3f}</td>'
+                 f'<td class="num" colspan="2">крос, Приват</td></tr>')
     if crypto:
         for c in crypto:
             ch = c["change"]
@@ -436,15 +435,15 @@ def mock(now):
         {"symbol": "ARBUSDT", "price": 0.3127, "change": 1.18, "low": 0.3051, "high": 0.3190},
         {"symbol": "TRUMPUSDT", "price": 6.842, "change": 7.65, "low": 6.311, "high": 6.990},
     ]
-    usd = [{"bank": "Приват", "buy": 41.30, "sell": 41.85}, {"bank": "Моно", "buy": 41.35, "sell": 41.90}]
-    return weather, alert, outages, crypto, usd
+    fx = {"USD": {"buy": 44.95, "sell": 45.55}, "EUR": {"buy": 52.40, "sell": 53.20}}
+    return weather, alert, outages, crypto, fx
 
 
 def main():
     now = dt.datetime.now(TZ)
     os.makedirs(os.path.join(OUT, "debug"), exist_ok=True)
     if MOCK:
-        weather, alert, outages, crypto, usd = mock(now)
+        weather, alert, outages, crypto, fx = mock(now)
     else:
         try:
             weather = get_weather()
@@ -455,15 +454,13 @@ def main():
         prev = load_state()
         st = track_alert(alert, prev, now)
         alert["since"] = st.get("since")
-        usd = get_usd()
-        got = {u["bank"] for u in usd}
-        for u in prev.get("usd") or []:   # банк не відповів — показуємо останнє відоме значення
-            if u.get("bank") not in got:
-                usd.append(dict(u, stale=True))
-        order = {"Приват": 0, "Моно": 1}
-        usd.sort(key=lambda u: order.get(u["bank"], 9))
+        fx = get_fx()
+        for ccy, u in (prev.get("fx") or {}).items():   # банк не відповів — останнє відоме значення
+            if ccy not in fx:
+                fx[ccy] = dict(u, stale=True)
         with open(os.path.join(OUT, "state.json"), "w", encoding="utf-8") as f:
-            json.dump({"alert": st, "usd": [{k: v for k, v in u.items() if k != "stale"} for u in usd],
+            json.dump({"alert": st,
+                       "fx": {c: {k: v for k, v in u.items() if k != "stale"} for c, u in fx.items()},
                        "updated": now.isoformat()}, f, ensure_ascii=False)
         crypto = get_crypto()
         outages = get_outages(QUEUES, now.date())
@@ -474,7 +471,7 @@ def main():
                 f.write(outages["raw_html"])
         log("outages:", "ok" if outages["ok"] else outages["error"])
     with open(os.path.join(OUT, "index.html"), "w", encoding="utf-8") as f:
-        f.write(render(now, weather, alert, outages, crypto, usd))
+        f.write(render(now, weather, alert, outages, crypto, fx))
     with open(os.path.join(OUT, ".nojekyll"), "w") as f:
         f.write("")
     log("done", now.isoformat())
