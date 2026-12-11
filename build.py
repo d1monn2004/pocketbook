@@ -17,6 +17,7 @@ import requests
 
 from outages import get_outages, ON, OFF, MAYBE
 from icons import icon, kind_for
+import holidays
 
 TZ = ZoneInfo("Europe/Kyiv")
 LAT, LON = 48.2915, 25.9403          # Чернівці
@@ -259,6 +260,7 @@ td{padding:0}
 .clock{font-size:84px;font-weight:bold;line-height:80px}
 .date{font-size:22px}
 .upd{font-size:13px;color:#444}
+.hol{font-size:15px;line-height:17px;max-height:34px;overflow:hidden}
 .alert{margin:4px 0 6px 0;padding:3px 8px;font-size:22px;border:3px solid #000}
 .alert.on{background:#000;color:#fff;font-weight:bold;font-size:26px}
 .temp{font-size:56px;font-weight:bold;line-height:58px;padding:0 10px 0 4px}
@@ -303,9 +305,17 @@ def render(now, weather, alert, outages, crypto=None, fx=None):
 
     # годинник + дата
     date_txt = f"{DAYS_FULL[now.weekday()]}, {now.day} {MONTHS[now.month - 1]}"
-    parts.append(f'<table width="100%"><tr><td class="clock" id="clk">{now:%H:%M}</td>'
+    hol = holidays.today(now.date())
+    if hol:
+        hol_html = f'<div class="hol"><b>{e(" · ".join(hol[:2]))}</b></div>'
+    else:
+        nd, names = holidays.upcoming(now.date())
+        days = (nd - now.date()).days
+        when = "завтра" if days == 1 else f"через {days} дн."
+        hol_html = f'<div class="hol">{when}: {e(names[0])}</div>'
+    parts.append(f'<table width="100%"><tr><td class="clock" id="clk" width="230">{now:%H:%M}</td>'
                  f'<td valign="bottom" align="right" style="padding-bottom:6px"><div class="date">{date_txt}</div>'
-                 f'<div class="upd">оновлено {now:%H:%M}</div></td></tr></table>')
+                 f'{hol_html}<div class="upd">оновлено {now:%H:%M}</div></td></tr></table>')
 
     # тривога
     if alert["active"] is None:
